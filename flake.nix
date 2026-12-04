@@ -1,16 +1,24 @@
 {
   description = "Nix library to generate Cloudflare _redirects from TOML or Nix lists";
 
+  nixConfig = {
+    extra-substituters = [ "https://ryoppippi.cachix.org" ];
+    extra-trusted-public-keys = [
+      "ryoppippi.cachix.org-1:b2LbtWNvJeL/qb1B6TYOMK+apaCps4SCbzlPRfSQIms="
+    ];
+  };
+
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
-    git-hooks.url = "github:cachix/git-hooks.nix";
+    # NOTE(2026-12-04): Keep repo-hooks on its own nixpkgs. Its hk then matches the build on ryoppippi.cachix.org instead of compiling locally.
+    repo-hooks.url = "github:x-ryoppippi/repo-hooks.nix";
     treefmt-nix.url = "github:numtide/treefmt-nix";
   };
 
   outputs =
     {
       nixpkgs,
-      git-hooks,
+      repo-hooks,
       treefmt-nix,
       ...
     }:
@@ -22,6 +30,7 @@
         "aarch64-darwin"
       ];
       forAllSystems = nixpkgs.lib.genAttrs systems;
+      hasRepoHooks = system: repo-hooks.packages ? ${system};
 
       treefmtEval =
         system:
@@ -48,6 +57,29 @@
             excludes = [ ];
           };
         };
+
+      repoHooks =
+        system:
+        let
+          treefmt = nixpkgs.lib.getExe (treefmtEval system).config.build.wrapper;
+        in
+        repo-hooks.lib.mkRepoHooks {
+          pkgs = nixpkgs.legacyPackages.${system};
+          # NOTE(2026-12-04): Config-based hooks need git 2.54 or later, newer than the git in this flake's nixpkgs, so the hooks are registered with repo-hooks' git.
+          inherit (repo-hooks.inputs.nixpkgs.legacyPackages.${system}) git;
+          inherit (repo-hooks.packages.${system}) hk;
+          schema = "${repo-hooks.inputs.hk}/pkl/Config.pkl";
+          checkSrc = ./.;
+          settings.hooks.pre-commit = {
+            fix = true;
+            stash = "git";
+            steps.treefmt = {
+              glob = "**/*";
+              check = "${treefmt} --fail-on-change --no-cache {{files}}";
+              fix = "${treefmt} {{files}}";
+            };
+          };
+        };
     in
     {
       lib = import ./lib { inherit (nixpkgs) lib; };
@@ -58,20 +90,11 @@
         system:
         let
           pkgs = nixpkgs.legacyPackages.${system};
-          pre-commit-check = git-hooks.lib.${system}.run {
-            src = ./.;
-            hooks = {
-              treefmt = {
-                enable = true;
-                entry = "${(treefmtEval system).config.build.wrapper}/bin/treefmt --fail-on-change --no-cache";
-                pass_filenames = false;
-              };
-            };
-          };
         in
-        {
-          inherit pre-commit-check;
-
+        nixpkgs.lib.optionalAttrs (hasRepoHooks system) {
+          repo-hooks = (repoHooks system).check;
+        }
+        // {
           default = pkgs.callPackage ./test { };
 
           formatting = (treefmtEval system).config.build.check ./.;
@@ -94,27 +117,19 @@
         system:
         let
           pkgs = nixpkgs.legacyPackages.${system};
-          pre-commit-check = git-hooks.lib.${system}.run {
-            src = ./.;
-            hooks = {
-              treefmt = {
-                enable = true;
-                entry = "${(treefmtEval system).config.build.wrapper}/bin/treefmt --fail-on-change --no-cache";
-                pass_filenames = false;
-              };
-            };
-          };
+          hooks = repoHooks system;
         in
         {
-          default = pkgs.mkShell {
-            packages = with pkgs; [
-              typos-lsp
-              nixd
-            ];
-            shellHook = ''
-              ${pre-commit-check.shellHook}
-            '';
-          };
+          default = pkgs.mkShell (
+            {
+              packages = [
+                pkgs.typos-lsp
+                pkgs.nixd
+              ]
+              ++ nixpkgs.lib.optional (hasRepoHooks system) hooks.runner;
+            }
+            // nixpkgs.lib.optionalAttrs (hasRepoHooks system) { inherit (hooks) shellHook; }
+          );
         }
       );
     };
