@@ -26,9 +26,11 @@
       systems = [
         "x86_64-linux"
         "aarch64-linux"
+        "x86_64-darwin"
         "aarch64-darwin"
       ];
       forAllSystems = nixpkgs.lib.genAttrs systems;
+      hasRepoHooks = system: repo-hooks.packages ? ${system};
 
       treefmtEval =
         system:
@@ -88,9 +90,10 @@
         let
           pkgs = nixpkgs.legacyPackages.${system};
         in
-        {
+        nixpkgs.lib.optionalAttrs (hasRepoHooks system) {
           repo-hooks = (repoHooks system).check;
-
+        }
+        // {
           default = pkgs.callPackage ./test { };
 
           formatting = (treefmtEval system).config.build.check ./.;
@@ -116,14 +119,16 @@
           hooks = repoHooks system;
         in
         {
-          default = pkgs.mkShell {
-            packages = with pkgs; [
-              typos-lsp
-              nixd
-              hooks.runner
-            ];
-            inherit (hooks) shellHook;
-          };
+          default = pkgs.mkShell (
+            {
+              packages = [
+                pkgs.typos-lsp
+                pkgs.nixd
+              ]
+              ++ nixpkgs.lib.optional (hasRepoHooks system) hooks.runner;
+            }
+            // nixpkgs.lib.optionalAttrs (hasRepoHooks system) { inherit (hooks) shellHook; }
+          );
         }
       );
     };
