@@ -64,8 +64,9 @@
           treefmt = nixpkgs.lib.getExe (treefmtEval system).config.build.wrapper;
         in
         repo-hooks.lib.mkRepoHooks {
-          # NOTE(2026-12-04): Config-based hooks need git 2.54 or later, newer than the git in this flake's nixpkgs, so repo-hooks runs on its own nixpkgs.
-          pkgs = repo-hooks.inputs.nixpkgs.legacyPackages.${system};
+          pkgs = nixpkgs.legacyPackages.${system};
+          # NOTE(2026-12-04): Config-based hooks need git 2.54 or later, newer than the git in this flake's nixpkgs, so the hooks are registered with repo-hooks' git.
+          inherit (repo-hooks.inputs.nixpkgs.legacyPackages.${system}) git;
           inherit (repo-hooks.packages.${system}) hk;
           schema = "${repo-hooks.inputs.hk}/pkl/Config.pkl";
           checkSrc = ./.;
